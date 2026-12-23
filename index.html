@@ -57,7 +57,7 @@ button:disabled { opacity: .5; cursor: default; }
 .cam video, .cam canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
 .cam canvas { position: absolute; inset: 0; pointer-events: none; }
 .cam.cover video, .cam.cover canvas { object-fit: cover; }
-.cam.mirror video { transform: scaleX(-1); }
+.cam.mirror #cam, .cam.mirror #kepyurCam { transform: scaleX(-1); }
 .camempty[hidden] { display: none; }
 .camempty { position: absolute; inset: 0; display: grid; place-items: center; color: #8b95a3; text-align: center; padding: 16px; cursor: pointer; }
 .osd { position: absolute; inset: 0; pointer-events: none; color: #fff; font: 600 13px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; text-shadow: 0 1px 2px #000, 0 0 4px #000; }
@@ -179,6 +179,7 @@ body.touch-mode .camempty { pointer-events: none; }
   <div class="camwrap">
     <div class="cam" id="camBox">
       <video id="cam" autoplay muted playsinline></video>
+      <canvas id="kepyurCam" hidden></canvas>
       <canvas id="personOverlay" aria-hidden="true"></canvas>
       <div id="camEmpty" class="camempty">Starting camera…</div>
       <div class="osd">
@@ -268,23 +269,62 @@ body.touch-mode .camempty { pointer-events: none; }
   <div class="tab" data-tab="cam" hidden>
     <h2>Camera</h2>
     <div class="row">
-      <select id="camSel"><option value="">(default camera)</option></select>
-      <button id="camRefresh" title="Refresh device list">↻</button>
-    </div>
-    <div class="row">
-      <label class="muted">resolution
-        <select id="camRes">
-          <option>640x480</option><option selected>1280x720</option><option>1920x1080</option>
+      <label class="muted">source
+        <select id="camSource">
+          <option value="usb">USB Camera</option>
+          <option value="kepyur">Wi-Fi SDR (RTL8812BU)</option>
         </select>
       </label>
+    </div>
+    <div id="usbCamControls">
+      <div class="row">
+        <select id="camSel"><option value="">(default camera)</option></select>
+        <button id="camRefresh" title="Refresh device list">↻</button>
+      </div>
+      <div class="row">
+        <label class="muted">resolution
+          <select id="camRes">
+            <option>640x480</option><option selected>1280x720</option><option>1920x1080</option>
+          </select>
+        </label>
+        <button id="camStart" class="primary">Start camera</button>
+        <button id="camStop">Stop</button>
+      </div>
+    </div>
+    <div id="kepyurControls" hidden>
+      <div class="row">
+        <button id="kepyurStart" class="primary">Connect Wi-Fi stick</button>
+        <button id="kepyurScan">Scan</button>
+        <button id="kepyurStop">Stop</button>
+      </div>
+      <div class="row">
+        <label class="muted">channel
+          <select id="kepyurChan">
+            <option value="5658000000">R1 · 5658 MHz</option>
+            <option value="5695000000">R2 · 5695 MHz</option>
+            <option value="5732000000">R3 · 5732 MHz</option>
+            <option value="5769000000">R4 · 5769 MHz</option>
+            <option value="5806000000">R5 · 5806 MHz</option>
+            <option value="5843000000">R6 · 5843 MHz</option>
+            <option value="5880000000">R7 · 5880 MHz</option>
+            <option value="5917000000">R8 · 5917 MHz</option>
+          </select>
+        </label>
+        <label class="muted">diversity
+          <select id="kepyurDiv">
+            <option value="0">One</option>
+            <option value="1">Combine</option>
+            <option value="2" selected>Best</option>
+          </select>
+        </label>
+        <label class="chk"><input type="checkbox" id="kepyurStabilize" checked> stabilize</label>
+      </div>
+    </div>
+    <div class="row">
       <label class="muted">fit
         <select id="camFit"><option value="contain">fit</option><option value="cover">fill</option></select>
       </label>
       <label class="chk"><input type="checkbox" id="camMirror"> mirror</label>
-    </div>
-    <div class="row">
-      <button id="camStart" class="primary">Start camera</button>
-      <button id="camStop">Stop</button>
       <span id="camInfo" class="muted"></span>
     </div>
     <div class="row">
@@ -292,6 +332,7 @@ body.touch-mode .camempty { pointer-events: none; }
       <span id="personStatus" class="muted" role="status">off</span>
     </div>
     <div class="hint">USB video receivers and capture cards show up as cameras. Chrome asks for camera permission the first time. The camera starts when the page opens, unless you last stopped it with Stop.</div>
+    <div class="hint">Wi-Fi SDR uses an RTL8812BU USB 3.0 Wi-Fi adapter (e.g. TP-Link Archer T3U/T4U v3) over WebUSB to receive 5.8 GHz analog FPV directly in Chrome/Edge.</div>
     <div class="hint">The video latency readout estimates capture-to-display delay when the browser provides a capture timestamp. It cannot include delay before a USB capture card timestamps the frame.</div>
     <div class="hint">Person detection runs in this browser. Open the page from http://localhost (for example, <code>python3 -m http.server</code>), then enable it. The model needs an internet connection on first use.</div>
   </div>
@@ -312,6 +353,7 @@ body.touch-mode .camempty { pointer-events: none; }
 <script src="person-detection.js"></script>
 <script src="video-latency.js"></script>
 <script src="touch-controls.js"></script>
+<script src="kepyur-rx.js"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -1108,7 +1150,20 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") toggleDrawer
 showTab(activeTab);
 
 // ---------- camera ----------
+if (!window.crossOriginIsolated && navigator.serviceWorker && location.protocol !== "file:") {
+  navigator.serviceWorker.register("coi-sw.js").then(reg => {
+    const reloadOnce = () => {
+      if (window.crossOriginIsolated || sessionStorage.getItem("coiReloaded")) return;
+      sessionStorage.setItem("coiReloaded", "1");
+      location.reload();
+    };
+    if (navigator.serviceWorker.controller) reloadOnce();
+    else navigator.serviceWorker.addEventListener("controllerchange", reloadOnce, { once: true });
+  }).catch(() => {});
+}
+
 let camStream = null;
+let kepyurRadio = null, kepyurActive = false, kepyurScanning = false, kepyurConnectGen = 0;
 let latencyFrameId = null, latencyRun = 0;
 function stopVideoLatency() {
   latencyRun++;
@@ -1149,25 +1204,36 @@ function personError(message) {
   personWorker = null; personReady = false; personBusy = false;
   $("#personStatus").textContent = `Detection unavailable: ${message}`;
 }
-function captureForDetection() {
-  if (!personReady || personBusy || !camStream || !$("#detectPeople").checked) return;
+function hasVideoSource() { return !!(camStream || kepyurActive); }
+function getVideoSource() {
+  if (kepyurActive) {
+    const canvas = $("#kepyurCam");
+    if (!canvas || !canvas.width || !canvas.height) return null;
+    return { el: canvas, width: canvas.width, height: canvas.height };
+  }
   const video = $("#cam");
-  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+  if (!camStream || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+  return { el: video, width: video.videoWidth, height: video.videoHeight };
+}
+function captureForDetection() {
+  if (!personReady || personBusy || !hasVideoSource() || !$("#detectPeople").checked) return;
+  const src = getVideoSource();
+  if (!src) {
     personTimer = setTimeout(captureForDetection, 250);
     return;
   }
   try {
-    const width = Math.min(320, video.videoWidth);
-    const height = Math.max(1, Math.round(video.videoHeight * width / video.videoWidth));
+    const width = Math.min(320, src.width);
+    const height = Math.max(1, Math.round(src.height * width / src.width));
     sampleCanvas.width = width; sampleCanvas.height = height;
-    sampleCtx.drawImage(video, 0, 0, width, height);
+    sampleCtx.drawImage(src.el, 0, 0, width, height);
     const image = sampleCtx.getImageData(0, 0, width, height);
     personWorker.postMessage({ type: "frame", image, run: personRun }, [image.data.buffer]);
     personBusy = true;
   } catch (e) { personError(e.message); }
 }
 function schedulePersonCapture(delay = 0) {
-  if (personReady && !personBusy && camStream && $("#detectPeople").checked) {
+  if (personReady && !personBusy && hasVideoSource() && $("#detectPeople").checked) {
     clearTimeout(personTimer);
     personTimer = setTimeout(captureForDetection, delay);
   }
@@ -1175,7 +1241,7 @@ function schedulePersonCapture(delay = 0) {
 function startPersonDetection() {
   clearPeople();
   if (!$("#detectPeople").checked) { $("#personStatus").textContent = "off"; return; }
-  if (!camStream) { $("#personStatus").textContent = "waiting for camera"; return; }
+  if (!hasVideoSource()) { $("#personStatus").textContent = "waiting for camera"; return; }
   if (personReady) { $("#personStatus").textContent = "searching…"; schedulePersonCapture(); return; }
   $("#personStatus").textContent = "loading model…";
   if (personWorker) return;
@@ -1186,18 +1252,20 @@ function startPersonDetection() {
       if (data.type === "error") { personError(data.message); return; }
       if (data.type === "ready") {
         personReady = true;
-        if (camStream && $("#detectPeople").checked) {
+        if (hasVideoSource() && $("#detectPeople").checked) {
           $("#personStatus").textContent = "searching…";
           schedulePersonCapture();
         }
       } else if (data.type === "result") {
         personBusy = false;
-        if (data.run === personRun && camStream && $("#detectPeople").checked) {
-          const video = $("#cam");
-          personCanvas.width = video.videoWidth; personCanvas.height = video.videoHeight;
-          const predictions = scalePeople(data.predictions, video.videoWidth / data.width, video.videoHeight / data.height);
-          const count = drawPeople(personCtx, predictions, !!prefs.camMirror);
-          $("#personStatus").textContent = `${count} ${count === 1 ? "person" : "people"}`;
+        if (data.run === personRun && hasVideoSource() && $("#detectPeople").checked) {
+          const src = getVideoSource();
+          if (src) {
+            personCanvas.width = src.width; personCanvas.height = src.height;
+            const predictions = scalePeople(data.predictions, src.width / data.width, src.height / data.height);
+            const count = drawPeople(personCtx, predictions, !!prefs.camMirror);
+            $("#personStatus").textContent = `${count} ${count === 1 ? "person" : "people"}`;
+          }
         }
         schedulePersonCapture(250);
       }
@@ -1222,6 +1290,7 @@ function applyCamView() {
   $("#camBox").classList.toggle("mirror", !!prefs.camMirror);
 }
 async function startCam() {
+  stopKepyur(false);
   stopCam(false);
   const [w, h] = $("#camRes").value.split("x").map(Number);
   const id = $("#camSel").value;
@@ -1271,14 +1340,233 @@ $("#camSel").onchange = () => { if (camStream) startCam(); };
 $("#camRes").onchange = () => { if (camStream) startCam(); };
 $("#camFit").onchange = e => { prefs.camFit = e.target.value; savePrefs(); applyCamView(); };
 $("#camMirror").onchange = e => { prefs.camMirror = e.target.checked; savePrefs(); applyCamView(); };
+
+function waitForKepyurUsb(ms) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => done(false), ms);
+    const onConnect = e => { if (isKepyurAdapter(e.device)) done(true); };
+    function done(ok) {
+      clearTimeout(timer);
+      navigator.usb?.removeEventListener("connect", onConnect);
+      resolve(ok);
+    }
+    navigator.usb?.addEventListener("connect", onConnect);
+  });
+}
+
+function resetKepyurCanvas() {
+  const old = $("#kepyurCam");
+  const fresh = document.createElement("canvas");
+  fresh.id = "kepyurCam";
+  fresh.hidden = true;
+  old.replaceWith(fresh);
+  return fresh;
+}
+
+function setCamSourceUI(source) {
+  const isKepyur = source === "kepyur";
+  $("#camSource").value = isKepyur ? "kepyur" : "usb";
+  $("#usbCamControls").hidden = isKepyur;
+  $("#kepyurControls").hidden = !isKepyur;
+  $("#camEmpty").onclick = isKepyur ? startKepyur : startCam;
+}
+
+function stopKepyur(userAction = true) {
+  kepyurConnectGen++;
+  kepyurScanning = false;
+  $("#kepyurScan").textContent = "Scan";
+  if (kepyurRadio) {
+    kepyurRadio.terminate();
+    kepyurRadio = null;
+  }
+  kepyurActive = false;
+  resetKepyurCanvas();
+  $("#cam").hidden = false;
+  stopVideoLatency();
+  clearPeople();
+  $("#personStatus").textContent = $("#detectPeople").checked ? "waiting for camera" : "off";
+  if (!camStream) {
+    $("#camEmpty").hidden = false;
+    $("#camEmpty").innerHTML = userAction ? "Wi-Fi SDR off<br>click to connect" : "Camera off<br>click to start";
+    $("#camInfo").textContent = "";
+  }
+  if (userAction) { prefs.camAuto = false; savePrefs(); }
+}
+
+async function startKepyur() {
+  stopCam(false);
+  stopKepyur(false);
+  const gen = ++kepyurConnectGen;
+  const stale = () => gen !== kepyurConnectGen;
+
+  if (!navigator.usb) {
+    $("#camEmpty").hidden = false;
+    $("#camEmpty").textContent = "WebUSB is required. Use desktop Chrome or Edge.";
+    return;
+  }
+  if (!window.crossOriginIsolated) {
+    $("#camEmpty").hidden = false;
+    $("#camEmpty").textContent = "Cross-origin isolation required for Wi-Fi SDR. Reload the page on http://localhost or HTTPS.";
+    return;
+  }
+
+  try {
+    let devs = (await navigator.usb.getDevices()).filter(isKepyurAdapter);
+    if (!devs.length) {
+      await navigator.usb.requestDevice({ filters: KEPYUR_ADAPTERS });
+      devs = (await navigator.usb.getDevices()).filter(isKepyurAdapter);
+    }
+    if (stale() || !devs.length) return;
+  } catch (e) {
+    if (e.name !== "NotFoundError") log("Wi-Fi SDR: " + e.message);
+    return;
+  }
+
+  $("#camEmpty").hidden = false;
+  $("#camEmpty").textContent = "Starting Wi-Fi SDR…";
+  $("#camInfo").textContent = "Wi-Fi SDR · starting…";
+
+  try {
+    const worker = new Worker("kepyur/worker.js", { type: "module" });
+    const radio = createKepyurRadio(worker);
+    kepyurRadio = radio;
+
+    radio.on("log", text => log("SDR: " + text));
+    radio.on("fatal", msg => {
+      if (stale()) return;
+      stopKepyur(false);
+      $("#camEmpty").hidden = false;
+      $("#camEmpty").textContent = "Wi-Fi SDR error: " + msg;
+    });
+    radio.on("painted", m => {
+      if (stale()) return;
+      const ms = Number.isFinite(m.ms) ? Math.round(m.ms) : null;
+      setPill("#videoLatency", ms === null ? "video: unavailable" : `video: ~${ms} ms`, ms === null ? "warn" : "ok");
+    });
+    radio.on("status", e => {
+      if (stale()) return;
+      $("#camInfo").textContent = formatKepyurStatus(e.st);
+    });
+
+    const canvas = $("#kepyurCam");
+    const offscreen = canvas.transferControlToOffscreen();
+    radio.post({ t: "canvas", canvas: offscreen }, [offscreen]);
+
+    await radio.ready();
+    if (stale()) return;
+
+    const sw = await radio.cmd("usb3");
+    if (stale()) return;
+    if (sw.text.startsWith("Requested")) {
+      $("#camEmpty").textContent = "Switching adapter to USB 3…";
+      const back = await waitForKepyurUsb(8000);
+      if (stale() || !back) {
+        stopKepyur(false);
+        $("#camEmpty").hidden = false;
+        $("#camEmpty").innerHTML = "Adapter re-enumerated<br>click to connect again";
+        return;
+      }
+      await new Promise(r => setTimeout(r, 300));
+      if (stale()) return;
+    }
+
+    const op = await radio.cmd("open");
+    if (stale()) return;
+    if (!op.ok) throw new Error(op.text || "failed to open RTL8812BU adapter");
+
+    const chRes = await radio.cmd("channels");
+    if (stale()) return;
+    const channels = parseKepyurChannels(chRes.text);
+    if (channels.length) {
+      const sel = $("#kepyurChan");
+      const prev = prefs.kepyurHz || sel.value;
+      sel.innerHTML = "";
+      for (const c of channels) {
+        const hz = String(Math.round(c.mhz * 1e6));
+        sel.add(new Option(`${c.name} · ${c.mhz} MHz`, hz, false, hz === prev));
+      }
+    }
+
+    await radio.cmd(`stabilize ${$("#kepyurStabilize").checked ? 1 : 0}`);
+    await radio.cmd(`diversity ${$("#kepyurDiv").value}`);
+    const hz = $("#kepyurChan").value || "5658000000";
+    await radio.cmd(`watch ${hz}`);
+    if (stale()) return;
+
+    kepyurActive = true;
+    $("#cam").hidden = true;
+    $("#kepyurCam").hidden = false;
+    $("#camEmpty").hidden = true;
+    $("#camBox").style.aspectRatio = "4 / 3";
+    Object.assign(prefs, { camSource: "kepyur", kepyurHz: hz, camAuto: true });
+    savePrefs();
+    startPersonDetection();
+  } catch (e) {
+    if (stale()) return;
+    stopKepyur(false);
+    $("#camEmpty").hidden = false;
+    $("#camEmpty").innerHTML = `Wi-Fi SDR error: ${e.message}<br>click to retry`;
+    log("Wi-Fi SDR: " + e.message);
+  }
+}
+
+$("#camSource").onchange = e => {
+  const src = e.target.value;
+  prefs.camSource = src;
+  savePrefs();
+  setCamSourceUI(src);
+  if (src === "kepyur") {
+    stopCam(false);
+    $("#camEmpty").innerHTML = "Wi-Fi SDR ready<br>click to connect";
+  } else {
+    stopKepyur(false);
+    startCam();
+  }
+};
+$("#kepyurStart").onclick = startKepyur;
+$("#kepyurStop").onclick = () => stopKepyur();
+$("#kepyurScan").onclick = async () => {
+  if (!kepyurRadio || !kepyurActive) return;
+  if (kepyurScanning) {
+    await kepyurRadio.cmd("stop");
+    kepyurScanning = false;
+    $("#kepyurScan").textContent = "Scan";
+  } else {
+    kepyurScanning = true;
+    $("#kepyurScan").textContent = "Stop scan";
+    const hz = $("#kepyurChan").value || "5658000000";
+    await kepyurRadio.cmd(`scan ${hz}`);
+    kepyurScanning = false;
+    $("#kepyurScan").textContent = "Scan";
+  }
+};
+$("#kepyurChan").onchange = async e => {
+  prefs.kepyurHz = e.target.value;
+  savePrefs();
+  if (kepyurRadio && kepyurActive) await kepyurRadio.cmd(`watch ${e.target.value}`);
+};
+$("#kepyurDiv").onchange = async e => {
+  if (kepyurRadio && kepyurActive) await kepyurRadio.cmd(`diversity ${e.target.value}`);
+};
+$("#kepyurStabilize").onchange = async e => {
+  if (kepyurRadio && kepyurActive) await kepyurRadio.cmd(`stabilize ${e.target.checked ? 1 : 0}`);
+};
+
+if (prefs.kepyurHz) $("#kepyurChan").value = prefs.kepyurHz;
+setCamSourceUI(prefs.camSource || "usb");
 if (navigator.mediaDevices) {
   navigator.mediaDevices.addEventListener?.("devicechange", listCams);
   if (prefs.camRes) $("#camRes").value = prefs.camRes;
   $("#camFit").value = prefs.camFit || "contain";
   $("#camMirror").checked = !!prefs.camMirror;
   applyCamView();
-  $("#camEmpty").onclick = startCam;
-  listCams().then(() => { if (prefs.camAuto !== false) startCam(); else stopCam(false); });
+  if ((prefs.camSource || "usb") === "usb") {
+    listCams().then(() => { if (prefs.camAuto !== false) startCam(); else stopCam(false); });
+  } else {
+    listCams();
+    $("#camEmpty").hidden = false;
+    $("#camEmpty").innerHTML = "Wi-Fi SDR ready<br>click to connect";
+  }
 } else {
   $("#camEmpty").textContent = "Camera not available in this browser context";
 }
